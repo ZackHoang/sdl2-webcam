@@ -3,16 +3,17 @@
 #include <SDL2/SDL_video.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libyuv.h>
 #include <linux/videodev2.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <turbojpeg.h>
 #include <unistd.h>
-
 #define NBUF 3
-#define TITLE "Open Window"
+#define TITLE "Camera"
 
 struct Screen {
   SDL_Window *window;
@@ -65,12 +66,16 @@ int query_caps(int fd) {
   return 0;
 }
 
-int set_format(int fd, int width, int height) {
+int set_format(int fd, int width, int height, char *fmt) {
   struct v4l2_format format = {0};
   format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   format.fmt.pix.width = width;
   format.fmt.pix.height = height;
-  format.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+  if (strcmp("jpeg", fmt) == 0) {
+    format.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+  } else {
+    format.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+  }
   format.fmt.pix.field = V4L2_FIELD_NONE;
 
   int res = ioctl(fd, VIDIOC_S_FMT, &format);
@@ -80,6 +85,40 @@ int set_format(int fd, int width, int height) {
   }
 
   return res;
+}
+
+void convert_jpeg_to_i420(const uint8_t *jpeg_data, size_t jpeg_size, int width,
+                          int height, uint8_t *y_plane, uint8_t *u_plane,
+                          uint8_t *v_plane) {
+  // Stride calculations for standard I420
+  int y_stride = width;
+  int u_stride = (width + 1) / 2;
+  int v_stride = (width + 1) / 2;
+
+  // Fixed: Now accurately providing both source and destination bounds
+  int ret = MJPGToI420(jpeg_data, jpeg_size, y_plane, y_stride, u_plane,
+                       u_stride, v_plane, v_stride, width,
+                       height,         // Source dimensions
+                       width, height); // Destination dimensions
+
+  if (ret != 0) {
+    printf("Failed to convert JPEG to I420. Error code: %d\n", ret);
+  }
+}
+
+void convert_i420_to_yuy2(const uint8_t *y_plane, const uint8_t *u_plane,
+                          const uint8_t *v_plane, int y_stride, int u_stride,
+                          int v_stride, uint8_t *yuy2_buffer, int width,
+                          int height) {
+
+  int yuy2_stride = width * 2;
+
+  int ret = I420ToYUY2(y_plane, y_stride, u_plane, u_stride, v_plane, v_stride,
+                       yuy2_buffer, yuy2_stride, width, height);
+
+  if (ret != 0) {
+    printf("Failed to convert i420 to yuy2. Error code: %d\n", ret);
+  }
 }
 
 int request_buffer(int fd, int count) {
@@ -143,7 +182,7 @@ int dequeue_buffer(int fd) {
   bufd.index = 0;
 
   if (ioctl(fd, VIDIOC_DQBUF, &bufd) == -1) {
-    perror("DeQueue Buffer");
+    perror("Dequeue Buffer");
     exit(EXIT_FAILURE);
   }
 
@@ -161,9 +200,14 @@ int stop_streaming(int fd) {
 }
 
 int main(int argc, char *argv[]) {
-  if (argc == 4) {
-    int width = atoi(argv[2]);
-    int height = atoi(argv[3]);
+  if (argc == 5) {
+    int width = atoi(argv[3]);
+    int height = atoi(argv[4]);
+    uint8_t *i420 = malloc(width * height * 3 / 2);
+    uint8_t *yuy2 = malloc(width * height * 2);
+    uint8_t *y = i420;
+    uint8_t *u = y + width * height;
+    uint8_t *v = u + (width * height) / 4;
 
     struct Screen screen = {
         .window = NULL,
@@ -186,7 +230,7 @@ int main(int argc, char *argv[]) {
     query_caps(fd);
 
     // 3. Set format
-    set_format(fd, width, height);
+    set_format(fd, width, height, argv[2]);
 
     // 4. Request buffer
     nbufs = request_buffer(fd, NBUF);
@@ -243,7 +287,19 @@ int main(int argc, char *argv[]) {
         exit(1);
       }
       index = dequeue_buffer(fd);
-      SDL_UpdateTexture(screen.texture, NULL, buffer[index], width * 2);
+      if (strcmp("jpeg", argv[2]) == 0) {
+        MJPGToI420(buffer[index], size, y, width, u, width / 2, v, width / 2,
+                   width, height, width, height);
+
+        I420ToYUY2(y, width, u, width / 2, v, width / 2, yuy2, width * 2, width,
+                   height);
+      }
+
+      if (strcmp("jpeg", argv[2]) == 0) {
+        SDL_UpdateTexture(screen.texture, NULL, yuy2, width * 2);
+      } else {
+        SDL_UpdateTexture(screen.texture, NULL, buffer[index], width * 2);
+      }
       SDL_RenderClear(screen.renderer);
       SDL_RenderCopy(screen.renderer, screen.texture, NULL, NULL);
       SDL_RenderPresent(screen.renderer);
@@ -260,7 +316,7 @@ int main(int argc, char *argv[]) {
     // 9. Clean up
     sdl_cleanup(&screen, EXIT_SUCCESS);
   } else {
-    printf("Usage: webcam_t1 <device> <resolution(WxH)>");
+    printf("Usage: webcam_t1 <device> <format> <resolution(WxH)>\n");
     return 1;
   }
   return 0;

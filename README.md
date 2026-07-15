@@ -34,4 +34,4 @@ Of course this program isn't at all unique and I've been able to complete this t
 
 - [Markus Folkesson's Capture an image with V4L2](https://www.marcusfolkesson.se/blog/capture-a-picture-with-v4l2/)
 - [chendotjs' SDL2 webcam example](https://github.com/chendotjs/Webcam-SDL2)
-- ChatGPT (Yes I was too comfy with the beautiful docs provided by the JavaScript ecosystem that having to read through plain text files or long fully functional demo programs are kinda hard still for me lol
+- ChatGPT (Mostly for debugging)
